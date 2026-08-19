@@ -1,7 +1,7 @@
 import { io, Socket } from "socket.io-client";
 import { getAccessToken } from "./token.service";
 
-const SOCKET_URL = "http://localhost:3002";
+const SOCKET_URL = "https://master-backend-6hbj.onrender.com";
 
 class SocketManager {
   private static instance: Socket;

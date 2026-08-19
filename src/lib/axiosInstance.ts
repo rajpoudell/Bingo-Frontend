@@ -3,7 +3,7 @@ import { getAccessToken, removeTokens } from "../utils/token.service";
 
 const baseURL =
   (import.meta.env.VITE_API_URL as string | undefined) ??
-  "http://localhost:3002/api/v1";
+  "https://master-backend-6hbj.onrender.com/api/v1";
 
 const axiosInstance = axios.create({
   baseURL,
