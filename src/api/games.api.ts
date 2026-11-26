@@ -113,6 +113,63 @@ export const cancelRematch = async (gameId: string): Promise<RematchState> => {
   return data.data;
 };
 
+export interface MatchHistoryItem {
+  _id: string;
+  gameId: string;
+  gameCode: string;
+  result: "win" | "loss";
+  opponent: PlayerSummary | null;
+  calls: number;
+  isRematch: boolean;
+  wasHost: boolean;
+  startedAt?: string;
+  finishedAt: string;
+  durationSec: number | null;
+}
+
+export interface HistoryPage {
+  items: MatchHistoryItem[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+export interface HeadToHead {
+  opponent: PlayerSummary;
+  played: number;
+  wins: number;
+  losses: number;
+  lastPlayedAt: string;
+}
+
+export interface PlayerStats {
+  played: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  currentStreak: { type: "win" | "loss"; count: number } | null;
+  bestWinStreak: number;
+  opponentsCount: number;
+  lastPlayedAt: string | null;
+  opponents: HeadToHead[];
+}
+
+export const fetchHistory = async (
+  page: number,
+  limit: number,
+  result?: "win" | "loss",
+): Promise<HistoryPage> => {
+  const { data } = await axiosInstance.get("/games/history", {
+    params: { pagination_page: page, pagination_limit: limit, result },
+  });
+  return data.data;
+};
+
+export const fetchStats = async (): Promise<PlayerStats> => {
+  const { data } = await axiosInstance.get("/games/stats");
+  return data.data;
+};
+
 /** sessionStorage key holding an invite-link game code opened while logged out. */
 export const PENDING_JOIN_KEY = "pendingJoinCode";
 

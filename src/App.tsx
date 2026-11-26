@@ -8,6 +8,7 @@ import Home from "./pages/Games/Home";
 import JoinByLink from "./pages/Games/JoinByLink";
 
 import Login from "./pages/Login/Login";
+import Profile from "./pages/Profile/Profile";
 
 import ProtectedRoute from "./routes/ProtectedRoute";
 
@@ -30,6 +31,7 @@ function App() {
             >
               <Route path="/" element={<Home />} />
               <Route path="/games/:gameId" element={<GameLobby />} />
+              <Route path="/profile" element={<Profile />} />
             </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />

@@ -1,7 +1,7 @@
-import { CopyOutlined, DownOutlined, LogoutOutlined } from "@ant-design/icons";
+import { CopyOutlined, DownOutlined, LogoutOutlined, UserOutlined } from "@ant-design/icons";
 import type { MenuProps } from "antd";
 import { App as AntdApp, ConfigProvider, Dropdown } from "antd";
-import { Link, Outlet, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import ConnectionStatus from "../components/ConnectionStatus";
 import InvitesBell from "../components/InvitesBell";
 import RematchNotifier from "../components/RematchNotifier";
@@ -35,12 +35,14 @@ const Shell = () => {
         ),
       },
       { type: "divider" },
+      { key: "profile", icon: <UserOutlined />, label: "Profile & history" },
       ...(user?.userId
         ? [{ key: "copy-id", icon: <CopyOutlined />, label: `Copy player ID (${user.userId})` }]
         : []),
       { key: "logout", icon: <LogoutOutlined />, label: "Log out", danger: true },
     ],
     onClick: async ({ key }) => {
+      if (key === "profile") navigate("/profile");
       if (key === "logout") {
         logout();
         navigate("/login", { replace: true });
@@ -56,10 +58,32 @@ const Shell = () => {
     <div className="font-game min-h-screen bg-ink-950 text-fg">
       <header className="sticky top-0 z-30 border-b border-line bg-ink-950/90 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 md:px-8">
-          <Link to="/" className="flex items-center gap-2.5">
-            <Ball label="B" size={34} color={GAME.accent} />
-            <span className="font-display text-lg tracking-wide text-fg">BINGO</span>
-          </Link>
+          <div className="flex items-center gap-6">
+            <Link to="/" className="flex items-center gap-2.5">
+              <Ball label="B" size={34} color={GAME.accent} />
+              <span className="font-display hidden text-lg tracking-wide text-fg sm:inline">BINGO</span>
+            </Link>
+
+            <nav className="flex items-center gap-1 text-sm font-medium">
+              {[
+                { to: "/", label: "Play", end: true },
+                { to: "/profile", label: "Profile", end: false },
+              ].map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  className={({ isActive }) =>
+                    `rounded-full px-3.5 py-1.5 transition-colors ${
+                      isActive ? "bg-ink-800 text-fg" : "text-muted hover:text-fg"
+                    }`
+                  }
+                >
+                  {item.label}
+                </NavLink>
+              ))}
+            </nav>
+          </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
             <ConnectionStatus />
