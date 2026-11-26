@@ -5,6 +5,7 @@ import "./index.css";
 import DashboardLayout from "./layouts/DashboardLayout";
 import GameLobby from "./pages/Games/GameLobby";
 import Home from "./pages/Games/Home";
+import JoinByLink from "./pages/Games/JoinByLink";
 
 import Login from "./pages/Login/Login";
 
@@ -17,6 +18,7 @@ function App() {
         <AuthProvider>
           <Routes>
             <Route path="/login" element={<Login />} />
+            <Route path="/join/:gameCode" element={<JoinByLink />} />
 
             {/* Protected app — everything renders inside the dashboard shell */}
             <Route

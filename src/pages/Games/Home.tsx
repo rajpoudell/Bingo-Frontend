@@ -1,241 +1,201 @@
-import {
-  LogoutOutlined,
-  PlayCircleOutlined,
-  PlusOutlined,
-  TeamOutlined,
-  UserOutlined,
-} from "@ant-design/icons";
-import { Button, Card, Input, message, Modal, Typography } from "antd";
-import { useState } from "react";
+import { ArrowRightOutlined, CheckOutlined, CopyOutlined, PlusOutlined } from "@ant-design/icons";
+import { App, Button, Input } from "antd";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { getApiErrorMessage, joinGameByCode, PENDING_JOIN_KEY } from "../../api/games.api";
 import { useAuth } from "../../context/AuthContext";
 import axiosInstance from "../../lib/axiosInstance";
 
-const { Title, Text } = Typography;
+/** A static sample card for the "Create" panel: one diagonal stamped, like a real line. */
+const SAMPLE = [
+  [7, 31, 48, 62, 90],
+  [14, 22, 55, 71, 83],
+  [3, 39, 44, 67, 95],
+  [18, 26, 51, 79, 86],
+  [9, 35, 58, 64, 99],
+];
+
+const SampleCard = () => (
+  <div className="grid w-44 grid-cols-5 gap-1 sm:w-52" aria-hidden>
+    {SAMPLE.flatMap((row, r) =>
+      row.map((n, c) => (
+        <span
+          key={`${r}-${c}`}
+          className={`tile flex items-center justify-center rounded-md! text-[11px] sm:text-xs ${
+            r === c || (r === 1 && c === 3) ? "tile-marked" : "text-muted"
+          }`}
+        >
+          {n}
+        </span>
+      )),
+    )}
+  </div>
+);
+
+const STEPS = [
+  ["Open a lobby", "Create a game, then invite a player or share the 6-character code."],
+  ["Ready up", "Both players get the same 25 numbers, each shuffled differently."],
+  ["Call and stamp", "Take turns calling numbers. First to complete 5 lines wins."],
+];
 
 const Home = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { message } = App.useApp();
 
-  const [joinModalOpen, setJoinModalOpen] = useState(false);
   const [gameCode, setGameCode] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [idCopied, setIdCopied] = useState(false);
+
+  // Resume an invite link that was opened while logged out.
+  useEffect(() => {
+    const pending = sessionStorage.getItem(PENDING_JOIN_KEY);
+    if (pending) {
+      sessionStorage.removeItem(PENDING_JOIN_KEY);
+      navigate(`/join/${pending}`, { replace: true });
+    }
+  }, [navigate]);
 
   const handleCreateGame = async () => {
     try {
+      setCreating(true);
       const response = await axiosInstance.post("/games");
-
-      console.log("Created game:", response);
-
-      message.success("Game created successfully");
-
-      // We'll navigate to lobby here
       navigate(`/games/${response?.data?.data?.game?._id}`);
-    } catch (error: any) {
-      console.error("Create game error:", error);
-
-      message.error(error?.response?.data?.message || "Failed to create game");
+    } catch (error) {
+      message.error(getApiErrorMessage(error, "Failed to create game"));
+    } finally {
+      setCreating(false);
     }
   };
 
-  const handleJoinGame = async () => {
-    if (gameCode.length !== 6) return;
-
+  const handleJoinGame = async (code = gameCode) => {
+    if (code.length !== 6 || joining) return;
     try {
-      const response = await axiosInstance.post("/games/join", {
-        gameCode,
-      });
-
-      const gameData = response.data.data;
-
-      message.success("Joined game successfully!");
-
-      setJoinModalOpen(false);
-      setGameCode("");
-
-      navigate(`/games/${gameData.game._id}`);
-    } catch (error: any) {
-      console.error("Join game error:", error);
-
-      message.error(error?.response?.data?.message || "Failed to join game");
+      setJoining(true);
+      const gameId = await joinGameByCode(code);
+      navigate(`/games/${gameId}`);
+    } catch (error) {
+      message.error(getApiErrorMessage(error, "Failed to join game"));
+    } finally {
+      setJoining(false);
     }
   };
 
-  const handleLogout = () => {
-    // Use your existing logout method here
-    navigate("/login", { replace: true });
+  const copyPlayerId = async () => {
+    if (!user?.userId) return;
+    await navigator.clipboard.writeText(user.userId);
+    setIdCopied(true);
+    setTimeout(() => setIdCopied(false), 2000);
   };
+
+  const firstName = (user?.name ?? "Player").split(" ")[0];
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      {/* Header */}
-      <header className="border-b bg-white">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6">
-          <div>
-            <h1 className="text-xl font-bold text-violet-700">Bingo</h1>
-          </div>
+    <div className="mx-auto max-w-6xl px-4 py-8 md:px-8 md:py-12">
+      {/* Greeting */}
+      <div className="animate-rise flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <div className="eyebrow">1v1 Bingo</div>
+          <h1 className="mt-2 text-3xl font-bold text-fg md:text-4xl">Welcome back, {firstName}</h1>
+          <p className="mt-1 text-muted">Start a match or jump into a friend's lobby.</p>
+        </div>
 
-          <div className="flex items-center gap-4">
-            <div className="hidden items-center gap-2 sm:flex">
-              <UserOutlined className="text-gray-400" />
-
-              <div>
-                <p className="text-sm font-medium text-gray-800">
-                  {user?.name || "Player"}
-                </p>
-
-                <p className="text-xs text-gray-400">Player</p>
-              </div>
+        {user?.userId && (
+          <button
+            type="button"
+            onClick={copyPlayerId}
+            className="group flex cursor-pointer items-center gap-3 self-start rounded-xl border border-line bg-ink-900 px-4 py-2.5 text-left transition-colors hover:border-ink-700 sm:self-auto"
+          >
+            <div>
+              <div className="text-[11px] text-subtle">Your player ID</div>
+              <div className="font-mono text-sm font-semibold text-fg">{user.userId}</div>
             </div>
+            <span className="text-muted group-hover:text-fg">
+              {idCopied ? <CheckOutlined className="text-go" /> : <CopyOutlined />}
+            </span>
+          </button>
+        )}
+      </div>
 
+      {/* Play */}
+      <div className="mt-8 grid gap-5 md:grid-cols-[1.25fr_1fr]">
+        <section className="panel flex flex-col justify-between gap-8 overflow-hidden p-6 sm:flex-row sm:items-center md:p-8">
+          <div className="max-w-xs">
+            <div className="eyebrow">Host</div>
+            <h2 className="mt-2 text-2xl font-bold text-fg">Create a game</h2>
+            <p className="mt-2 text-sm text-muted">
+              Open a lobby and invite a friend by name, player ID or link.
+            </p>
             <Button
-              type="text"
-              icon={<LogoutOutlined />}
-              onClick={handleLogout}
+              type="primary"
+              size="large"
+              icon={<PlusOutlined />}
+              loading={creating}
+              onClick={handleCreateGame}
+              className="mt-6 h-12! px-6!"
             >
-              <span className="hidden sm:inline">Logout</span>
+              Create game
             </Button>
           </div>
-        </div>
-      </header>
-
-      {/* Main */}
-      <main className="mx-auto max-w-6xl px-6 py-10">
-        {/* Welcome */}
-        <div className="mb-10">
-          <Text className="text-gray-500">Welcome back</Text>
-
-          <Title level={2} className="!mb-2 !mt-1">
-            {user?.name || "Player"} 👋
-          </Title>
-
-          <Text type="secondary">Ready to play Bingo?</Text>
-        </div>
-
-        {/* Actions */}
-        <div className="grid gap-6 md:grid-cols-2">
-          {/* Create Game */}
-          <Card
-            className="cursor-pointer overflow-hidden border-0 shadow-sm transition-all hover:-translate-y-1 hover:shadow-lg"
-            styles={{
-              body: {
-                padding: 0,
-              },
-            }}
-            onClick={handleCreateGame}
-          >
-            <div className="bg-gradient-to-br from-violet-600 to-violet-800 p-8 text-white">
-              <div className="mb-6 flex h-14 w-14 items-center justify-center rounded-2xl bg-white/15">
-                <PlusOutlined className="text-2xl" />
-              </div>
-
-              <h2 className="text-2xl font-bold">Create Game</h2>
-
-              <p className="mt-2 text-violet-100">
-                Create a new Bingo game and invite another player.
-              </p>
-
-              <div className="mt-8 flex items-center gap-2 text-sm font-medium">
-                Create a game
-                <PlayCircleOutlined />
-              </div>
-            </div>
-          </Card>
-
-          {/* Join Game */}
-          <Card
-            className="cursor-pointer border-0 shadow-sm transition-all hover:-translate-y-1 hover:shadow-lg"
-            onClick={() => setJoinModalOpen(true)}
-          >
-            <div className="p-8">
-              <div className="mb-6 flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-50">
-                <TeamOutlined className="text-2xl text-violet-600" />
-              </div>
-
-              <h2 className="text-2xl font-bold text-gray-900">Join Game</h2>
-
-              <p className="mt-2 text-gray-500">
-                Enter a game code to join another player's Bingo game.
-              </p>
-
-              <div className="mt-8 text-sm font-medium text-violet-600">
-                Join with game code →
-              </div>
-            </div>
-          </Card>
-        </div>
-
-        {/* How to Play */}
-        <section className="mt-12">
-          <Title level={4}>How to play</Title>
-
-          <div className="mt-5 grid gap-4 sm:grid-cols-3">
-            <Card className="border-0 shadow-sm">
-              <div className="text-2xl font-bold text-violet-600">01</div>
-
-              <h3 className="mt-3 font-semibold">Create or Join</h3>
-
-              <p className="mt-1 text-sm text-gray-500">
-                Create a game or enter a friend's game code.
-              </p>
-            </Card>
-
-            <Card className="border-0 shadow-sm">
-              <div className="text-2xl font-bold text-violet-600">02</div>
-
-              <h3 className="mt-3 font-semibold">Get Your Card</h3>
-
-              <p className="mt-1 text-sm text-gray-500">
-                You'll receive a random 5×5 Bingo card.
-              </p>
-            </Card>
-
-            <Card className="border-0 shadow-sm">
-              <div className="text-2xl font-bold text-violet-600">03</div>
-
-              <h3 className="mt-3 font-semibold">Get Bingo</h3>
-
-              <p className="mt-1 text-sm text-gray-500">
-                Mark your numbers and complete a winning line.
-              </p>
-            </Card>
+          <div className="self-center sm:self-auto">
+            <SampleCard />
           </div>
         </section>
-      </main>
 
-      {/* Join Modal */}
-      <Modal
-        title="Join Bingo Game"
-        open={joinModalOpen}
-        onCancel={() => setJoinModalOpen(false)}
-        footer={null}
-        centered
-      >
-        <div className="py-4">
-          <Text type="secondary">
-            Enter the 6-character game code shared by the host.
-          </Text>
+        <section className="panel p-6 md:p-8">
+          <div className="eyebrow">Join</div>
+          <h2 className="mt-2 text-2xl font-bold text-fg">Have a code?</h2>
+          <p className="mt-2 text-sm text-muted">Enter the 6-character code from the host.</p>
 
-          <Input
-            size="large"
-            className="mt-5 uppercase"
-            placeholder="Example: B7K9P2"
-            maxLength={6}
-            value={gameCode}
-            onChange={(e) => setGameCode(e.target.value.toUpperCase())}
-          />
-
-          <Button
-            type="primary"
-            size="large"
-            block
-            className="mt-4"
-            disabled={gameCode.length !== 6}
-            onClick={handleJoinGame}
+          <form
+            className="mt-6"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleJoinGame();
+            }}
           >
-            Join Game
-          </Button>
-        </div>
-      </Modal>
+            <Input.OTP
+              length={6}
+              size="large"
+              value={gameCode}
+              formatter={(v) => v.toUpperCase().replace(/[^A-Z0-9]/g, "")}
+              onInput={(chars) => setGameCode(chars.join(""))}
+              onChange={(v) => {
+                setGameCode(v);
+                handleJoinGame(v);
+              }}
+            />
+            <Button
+              htmlType="submit"
+              size="large"
+              block
+              loading={joining}
+              disabled={gameCode.length !== 6}
+              icon={<ArrowRightOutlined />}
+              iconPlacement="end"
+              className="mt-4"
+            >
+              Join game
+            </Button>
+          </form>
+        </section>
+      </div>
+
+      {/* How it works */}
+      <section className="panel mt-5 grid divide-y divide-line sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        {STEPS.map(([title, body], i) => (
+          <div key={title} className="flex gap-4 p-5 md:p-6">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line text-xs font-semibold text-fg">
+              {i + 1}
+            </span>
+            <div>
+              <h3 className="font-semibold text-fg">{title}</h3>
+              <p className="mt-1 text-sm text-muted">{body}</p>
+            </div>
+          </div>
+        ))}
+      </section>
     </div>
   );
 };

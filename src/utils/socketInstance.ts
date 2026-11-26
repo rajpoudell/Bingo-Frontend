@@ -10,14 +10,15 @@ class SocketManager {
     if (!SocketManager.instance) {
       SocketManager.instance = io(SOCKET_URL, {
         transports: ["websocket"],
-        autoConnect: true,
+        // Without a token the server rejects the handshake and the client
+        // won't retry — so wait until login calls reconnectSocket().
+        autoConnect: !!getAccessToken(),
         reconnection: true,
         reconnectionAttempts: Infinity,
         reconnectionDelay: 1000,
 
-        auth: {
-          token: getAccessToken(),
-        },
+        // Read the token on every (re)connect instead of once at import time.
+        auth: (cb) => cb({ token: getAccessToken() }),
       });
 
       SocketManager.instance.on("connect", () => {
@@ -38,5 +39,15 @@ class SocketManager {
 }
 
 const socket = SocketManager.getInstance();
+
+/** Re-handshake with the current token (call after login). */
+export const reconnectSocket = () => {
+  socket.disconnect();
+  socket.connect();
+};
+
+export const disconnectSocket = () => {
+  socket.disconnect();
+};
 
 export default socket;

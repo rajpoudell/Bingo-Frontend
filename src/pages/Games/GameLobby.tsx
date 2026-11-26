@@ -1,15 +1,32 @@
 import {
-  BackwardOutlined,
-  CheckCircleOutlined,
+  ArrowLeftOutlined,
+  CheckOutlined,
   CopyOutlined,
-  UserOutlined,
+  FlagOutlined,
+  LinkOutlined,
+  ReloadOutlined,
+  TrophyFilled,
 } from "@ant-design/icons";
-import { Button, Card, message, Spin, Tag, Typography } from "antd";
-import { useEffect, useState } from "react";
+import { App, Button, Spin } from "antd";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import Confetti from "react-confetti";
 import { useNavigate, useParams } from "react-router-dom";
+import {
+  cancelRematch,
+  getApiErrorMessage,
+  requestRematch,
+  type RematchReadyEvent,
+  type RematchUpdatedEvent,
+} from "../../api/games.api";
+import InvitePlayerPanel from "../../components/InvitePlayerPanel";
+import BingoBoard, { BingoLetters } from "../../components/game/BingoBoard";
+import CalledNumbers from "../../components/game/CalledNumbers";
+import PlayerSeat from "../../components/game/PlayerSeat";
 import axiosInstance from "../../lib/axiosInstance";
+import { GAME } from "../../lib/theme";
+import { useAuth } from "../../context/AuthContext";
 import socket from "../../utils/socketInstance";
+import { sounds } from "../../utils/sound";
 
 const useWindowSize = () => {
   const [size, setSize] = useState({
@@ -29,8 +46,6 @@ const useWindowSize = () => {
   return size;
 };
 
-const { Title, Text } = Typography;
-
 interface BingoGame {
   _id: string;
   gameCode: string;
@@ -44,6 +59,8 @@ interface BingoGame {
   winnerId?: string;
   startedAt?: string;
   finishedAt?: string;
+  rematchRequestedBy?: string[];
+  rematchGameId?: string;
 }
 
 interface User {
@@ -87,18 +104,18 @@ interface GameResponse {
   };
 }
 
+const TOTAL_LINES = 5;
+const TOTAL_NUMBERS = 25;
+const CONFETTI_COLORS = [GAME.accent, "#3b82f6", "#ef4444", "#22c55e", "#ffffff"];
+
 const countCompletedLines = (marked: boolean[][]): number => {
   if (!marked) return 0;
   let count = 0;
 
-  // Horizontal lines
   for (let row = 0; row < 5; row++) {
-    if (marked[row]?.every(Boolean)) {
-      count++;
-    }
+    if (marked[row]?.every(Boolean)) count++;
   }
 
-  // Vertical lines
   for (let col = 0; col < 5; col++) {
     let completed = true;
     for (let row = 0; row < 5; row++) {
@@ -107,12 +124,9 @@ const countCompletedLines = (marked: boolean[][]): number => {
         break;
       }
     }
-    if (completed) {
-      count++;
-    }
+    if (completed) count++;
   }
 
-  // Main diagonal
   let mainDiagonal = true;
   for (let i = 0; i < 5; i++) {
     if (!marked[i]?.[i]) {
@@ -120,11 +134,8 @@ const countCompletedLines = (marked: boolean[][]): number => {
       break;
     }
   }
-  if (mainDiagonal) {
-    count++;
-  }
+  if (mainDiagonal) count++;
 
-  // Anti diagonal
   let antiDiagonal = true;
   for (let i = 0; i < 5; i++) {
     if (!marked[i]?.[4 - i]) {
@@ -132,17 +143,27 @@ const countCompletedLines = (marked: boolean[][]): number => {
       break;
     }
   }
-  if (antiDiagonal) {
-    count++;
-  }
+  if (antiDiagonal) count++;
 
   return count;
+};
+
+const Eyebrow = ({ children }: { children: ReactNode }) => (
+  <div className="eyebrow">{children}</div>
+);
+
+const STATUS_LABEL: Record<BingoGame["status"], [string, string]> = {
+  waiting: ["In lobby", "bg-accent"],
+  started: ["Live", "bg-go"],
+  finished: ["Finished", "bg-subtle"],
+  cancelled: ["Cancelled", "bg-stop"],
 };
 
 const GameLobby = () => {
   const navigate = useNavigate();
   const { gameId } = useParams();
   const { width, height } = useWindowSize();
+  const { message } = App.useApp();
 
   const [game, setGame] = useState<BingoGame | null>(null);
   const [me, setMe] = useState<Me | null>(null);
@@ -151,14 +172,60 @@ const GameLobby = () => {
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
   const [readyLoading, setReadyLoading] = useState(false);
+  const [rematchLoading, setRematchLoading] = useState(false);
+  const { user } = useAuth();
+  const myId = String(user?._id ?? "");
+
+  // Sounds are driven by state transitions, so they fire the same way whether the
+  // change came from my own click or from the opponent via the socket.
+  const prevSnapshot = useRef<{
+    id: string;
+    status: BingoGame["status"];
+    called: number;
+    lines: number;
+    turn?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!game || !me) return;
+
+    const snap = {
+      id: game._id,
+      status: game.status,
+      called: game.calledNumbers?.length ?? 0,
+      lines: countCompletedLines(me.card?.marked),
+      turn: game.currentTurn ? String(game.currentTurn) : undefined,
+    };
+    const prev = prevSnapshot.current;
+    prevSnapshot.current = snap;
+    const mine = String(me.userId._id);
+
+    if (!prev || prev.id !== snap.id) {
+      // Navigated from a finished game into its rematch, which starts immediately.
+      if (prev && snap.status === "started" && snap.called === 0) sounds.start();
+      return;
+    }
+    if (prev.status === "waiting" && snap.status === "started") {
+      sounds.start();
+      return;
+    }
+    if (prev.status !== "finished" && snap.status === "finished") {
+      if (me.isWinner) sounds.win();
+      else sounds.lose();
+      return;
+    }
+    if (snap.status !== "started") return;
+
+    if (snap.called > prev.called) sounds.stamp();
+    if (snap.lines > prev.lines) setTimeout(sounds.line, 140);
+    if (snap.turn === mine && prev.turn !== mine) setTimeout(sounds.turn, 260);
+  }, [game, me]);
+
   const refreshGame = async () => {
     if (!gameId) return;
 
     try {
-      const response = await axiosInstance.get<GameResponse>(
-        `/games/${gameId}`,
-      );
-
+      const response = await axiosInstance.get<GameResponse>(`/games/${gameId}`);
       const data = response.data.data;
 
       setGame(data.game);
@@ -168,100 +235,130 @@ const GameLobby = () => {
       console.error("Failed to refresh game:", error);
     }
   };
+
   useEffect(() => {
     if (!gameId) return;
 
     let cancelled = false;
 
-    const loadGame = async (showSpinner: boolean) => {
+    const loadGame = async () => {
       try {
-        if (showSpinner) setLoading(true);
-
-        const response = await axiosInstance.get<GameResponse>(
-          `/games/${gameId}`,
-        );
-
+        setLoading(true);
+        const response = await axiosInstance.get<GameResponse>(`/games/${gameId}`);
         if (cancelled) return;
 
         const data = response.data.data;
-
         setGame(data.game);
         setMe(data.me);
         setOpponent(data.opponent);
-      } catch (error: any) {
+      } catch (error) {
         if (!cancelled) {
-          console.error("Failed to load game:", error);
-          message.error(
-            error?.response?.data?.message || "Failed to load game",
-          );
+          message.error(getApiErrorMessage(error, "Failed to load game"));
         }
       } finally {
-        if (showSpinner && !cancelled) setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
-    loadGame(true);
+    loadGame();
 
     return () => {
       cancelled = true;
     };
-  }, [gameId]);
+  }, [gameId, message]);
 
   useEffect(() => {
     if (!gameId) return;
 
-    // Join Bingo room
-    socket.emit("bingo:join-room", gameId);
+    // Join Bingo room — and re-join after any reconnect, otherwise the server
+    // loses this socket's room membership and marks us as left after 15s.
+    const joinRoom = () => socket.emit("bingo:join-room", gameId);
+    joinRoom();
 
-    const handlePlayerJoined = () => {
+    const handleRematchUpdated = (event: RematchUpdatedEvent) => {
+      if (String(event.gameId) !== String(gameId)) return;
+      const ids = event.requestedBy.map(String);
+      if (!ids.includes(myId) && ids.some((id) => id !== myId)) sounds.invite();
       refreshGame();
     };
 
-    const handleReadyUpdated = () => {
+    const handlePlayerJoined = (event?: { userId?: string }) => {
+      if (event?.userId && String(event.userId) !== myId) sounds.join();
       refreshGame();
     };
 
-    const handleNumberSelected = () => {
+    const handleReadyUpdated = (event?: {
+      userId?: string;
+      isReady?: boolean;
+      gameStatus?: string;
+    }) => {
+      // Game start has its own sound (from the transition effect).
+      if (event?.isReady && event.gameStatus === "waiting" && String(event.userId) !== myId) {
+        sounds.ready();
+      }
       refreshGame();
     };
 
-    const handleGameFinished = () => {
+    const handleRematchReady = (event: RematchReadyEvent) => {
+      if (String(event.gameId) !== String(gameId)) return;
+      message.success("Rematch starting");
+      navigate(`/games/${event.rematchGameId}`);
+    };
+
+    const handleRefresh = () => {
       refreshGame();
     };
+
     const handlePlayerLeft = async () => {
+      sounds.decline();
       message.warning("Your opponent has left the game.");
-
       await refreshGame();
     };
+
     socket.on("bingo:player-joined", handlePlayerJoined);
     socket.on("bingo:ready-updated", handleReadyUpdated);
-    socket.on("bingo:number-selected", handleNumberSelected);
-    socket.on("bingo:game-finished", handleGameFinished);
+    socket.on("bingo:number-selected", handleRefresh);
+    socket.on("bingo:game-finished", handleRefresh);
     socket.on("bingo:player-left", handlePlayerLeft);
+    socket.on("bingo:rematch-updated", handleRematchUpdated);
+    socket.on("bingo:rematch-ready", handleRematchReady);
+    socket.on("connect", joinRoom);
 
     return () => {
       socket.off("bingo:player-joined", handlePlayerJoined);
       socket.off("bingo:ready-updated", handleReadyUpdated);
-      socket.off("bingo:number-selected", handleNumberSelected);
-      socket.off("bingo:game-finished", handleGameFinished);
+      socket.off("bingo:number-selected", handleRefresh);
+      socket.off("bingo:game-finished", handleRefresh);
       socket.off("bingo:player-left", handlePlayerLeft);
+      socket.off("bingo:rematch-updated", handleRematchUpdated);
+      socket.off("bingo:rematch-ready", handleRematchReady);
+      socket.off("connect", joinRoom);
     };
-  }, [gameId]);
+    // refreshGame only depends on gameId; navigate/message are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameId, myId]);
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+      <div className="flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center gap-4">
         <Spin size="large" />
+        <div className="text-sm text-muted">Loading match…</div>
       </div>
     );
   }
 
   if (!game || !me) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50">
-        <Card>
-          <Text>Game not found.</Text>
-        </Card>
+      <div className="flex min-h-[calc(100vh-4rem)] items-center justify-center px-4">
+        <div className="panel max-w-sm p-8 text-center">
+          <div className="text-xl font-bold text-fg">Game not found</div>
+          <p className="mt-2 text-sm text-muted">
+            This match may have expired, or you're not one of its players.
+          </p>
+          <Button type="primary" className="mt-6" onClick={() => navigate("/")}>
+            Back to home
+          </Button>
+        </div>
       </div>
     );
   }
@@ -272,22 +369,66 @@ const GameLobby = () => {
   const isWaiting = game.status === "waiting";
   const isStarted = game.status === "started";
   const isGameFinished = game.status === "finished";
-  const isMyTurn =
-    isStarted && String(game.currentTurn) === String(me.userId._id);
-  const playerCount = opponent ? 2 : 1;
+  const isMyTurn = isStarted && String(game.currentTurn) === String(me.userId._id);
+  const isOpponentTurn =
+    isStarted && !!opponent && String(game.currentTurn) === String(opponent.userId._id);
+  const calledCount = game.calledNumbers?.length ?? 0;
+
+  const myUserId = String(me.userId._id);
+  const rematchRequestedBy = (game.rematchRequestedBy ?? []).map(String);
+  const iWantRematch = rematchRequestedBy.includes(myUserId);
+  const opponentWantsRematch =
+    !!opponent && rematchRequestedBy.includes(String(opponent.userId._id));
+  const opponentName = opponent?.userId.name || "Your opponent";
 
   const copyGameCode = async () => {
     try {
       await navigator.clipboard.writeText(game.gameCode);
-
       setCopied(true);
-      message.success("Game code copied!");
-
-      setTimeout(() => {
-        setCopied(false);
-      }, 2000);
+      message.success("Game code copied");
+      setTimeout(() => setCopied(false), 2000);
     } catch {
       message.error("Failed to copy game code");
+    }
+  };
+
+  const copyInviteLink = async () => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/join/${game.gameCode}`);
+      message.success("Invite link copied");
+    } catch {
+      message.error("Failed to copy invite link");
+    }
+  };
+
+  const handleRematch = async () => {
+    if (!gameId) return;
+    try {
+      setRematchLoading(true);
+      const state = await requestRematch(gameId);
+      if (state.status === "ready" && state.rematchGameId) {
+        message.success("Rematch starting");
+        navigate(`/games/${state.rematchGameId}`);
+      } else {
+        setGame((prev) => (prev ? { ...prev, rematchRequestedBy: state.requestedBy } : prev));
+      }
+    } catch (error) {
+      message.error(getApiErrorMessage(error, "Failed to request rematch"));
+    } finally {
+      setRematchLoading(false);
+    }
+  };
+
+  const handleCancelRematch = async () => {
+    if (!gameId) return;
+    try {
+      setRematchLoading(true);
+      const state = await cancelRematch(gameId);
+      setGame((prev) => (prev ? { ...prev, rematchRequestedBy: state.requestedBy } : prev));
+    } catch (error) {
+      message.error(getApiErrorMessage(error, "Failed to cancel rematch"));
+    } finally {
+      setRematchLoading(false);
     }
   };
 
@@ -296,46 +437,24 @@ const GameLobby = () => {
 
     try {
       setReadyLoading(true);
-
       const response = await axiosInstance.patch(`/games/${gameId}/ready`);
-
       const data = response.data.data;
 
-      setMe((prev) =>
-        prev
-          ? {
-              ...prev,
-              isReady: data.player.isReady,
-            }
-          : prev,
-      );
-
+      setMe((prev) => (prev ? { ...prev, isReady: data.player.isReady } : prev));
       setGame(data.game);
 
       if (data.game.status === "started") {
-        message.success("Game started!");
-      } else {
-        message.success(
-          data.player.isReady ? "You are ready!" : "You are not ready",
-        );
+        message.success("Match started");
       }
-    } catch (error: any) {
-      message.error(
-        error?.response?.data?.message || "Failed to update ready status",
-      );
+    } catch (error) {
+      message.error(getApiErrorMessage(error, "Failed to update ready status"));
     } finally {
       setReadyLoading(false);
     }
   };
 
   const handleSelectNumber = async (number: number) => {
-    console.log(number);
-    console.log(game);
-    if (!gameId || !me || !game) return;
-
-    if (!isStarted) {
-      return;
-    }
+    if (!gameId || !isStarted) return;
 
     if (!isMyTurn) {
       message.warning("It is not your turn");
@@ -349,580 +468,384 @@ const GameLobby = () => {
     try {
       setSelectingNumber(number);
 
-      const response = await axiosInstance.post(
-        `/games/${gameId}/select-number`,
-        {
-          number,
-        },
-      );
-
+      const response = await axiosInstance.post(`/games/${gameId}/select-number`, { number });
       const data = response.data.data;
-
-      // Update game state
       setGame(data.game);
 
-      // Refresh your card because backend marked it
-      if (data.game) {
-        const gameResponse = await axiosInstance.get<GameResponse>(
-          `/games/${gameId}`,
-        );
-
-        const refreshedData = gameResponse.data.data;
-
-        setGame(refreshedData.game);
-        setMe(refreshedData.me);
-        setOpponent(refreshedData.opponent);
-      }
-
-      if (data.winner) {
-        if (String(data.winner.userId) === String(me.userId._id)) {
-          message.success("🎉 You won!");
-        } else {
-          message.info("Game finished. Your opponent won.");
-        }
-      }
-    } catch (error: any) {
-      message.error(
-        error?.response?.data?.message || "Failed to select number",
-      );
+      // Refresh your card because the backend marked it.
+      const gameResponse = await axiosInstance.get<GameResponse>(`/games/${gameId}`);
+      const refreshed = gameResponse.data.data;
+      setGame(refreshed.game);
+      setMe(refreshed.me);
+      setOpponent(refreshed.opponent);
+    } catch (error) {
+      message.error(getApiErrorMessage(error, "Failed to select number"));
     } finally {
       setSelectingNumber(null);
     }
   };
+
+  /* ------------------------------------------------------------------ */
+  /* Lobby (waiting for players / ready-up)                              */
+  /* ------------------------------------------------------------------ */
+  const lobby = (
+    <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="space-y-5">
+        <section className="panel animate-rise px-5 py-8 md:px-10">
+          <div className="text-center">
+            <Eyebrow>Lobby</Eyebrow>
+            <h1 className="mt-2 text-2xl font-bold text-fg md:text-3xl">
+              {opponent ? "Opponent joined" : "Waiting for an opponent"}
+            </h1>
+            <p className="mt-1 text-sm text-muted">
+              {opponent
+                ? "The match starts as soon as both players are ready."
+                : "Invite a player or share your game code."}
+            </p>
+          </div>
+
+          <div className="mt-10 grid grid-cols-[1fr_auto_1fr] items-center gap-2 md:gap-8">
+            <PlayerSeat
+              name={me.userId.name}
+              caption="You"
+              isMe
+              isHost={String(me.userId._id) === String(game.hostId)}
+              isReady={me.isReady}
+              showReady
+            />
+            <span className="font-display text-lg text-ink-700 md:text-2xl">VS</span>
+            <PlayerSeat
+              name={opponent?.userId.name}
+              caption="Opponent"
+              isHost={!!opponent && String(opponent.userId._id) === String(game.hostId)}
+              isReady={opponent?.isReady}
+              showReady={!!opponent}
+            />
+          </div>
+
+          <div className="mt-10 flex flex-col items-center gap-3">
+            {opponent ? (
+              me.isReady ? (
+                <>
+                  <Button size="large" loading={readyLoading} onClick={handleToggleReady} className="min-w-48">
+                    Cancel ready
+                  </Button>
+                  <span className="text-sm text-muted">
+                    {opponent.isReady ? "Starting…" : `Waiting for ${opponentName}…`}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Button
+                    type="primary"
+                    size="large"
+                    icon={<CheckOutlined />}
+                    loading={readyLoading}
+                    onClick={handleToggleReady}
+                    className="h-12! min-w-56 text-base!"
+                  >
+                    Ready
+                  </Button>
+                  {opponent.isReady && (
+                    <span className="text-sm text-go">{opponentName} is ready</span>
+                  )}
+                </>
+              )
+            ) : (
+              <div className="flex flex-wrap justify-center gap-3">
+                <Button type="primary" icon={copied ? <CheckOutlined /> : <CopyOutlined />} onClick={copyGameCode}>
+                  {copied ? "Copied" : "Copy game code"}
+                </Button>
+                <Button icon={<LinkOutlined />} onClick={copyInviteLink}>
+                  Copy invite link
+                </Button>
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section className="panel p-5 md:p-8">
+          <div className="mb-5 flex items-center justify-between">
+            <div>
+              <Eyebrow>Your card</Eyebrow>
+              <div className="mt-1 font-semibold text-fg">
+                {me.isReady ? "Locked in" : "Sealed until you're ready"}
+              </div>
+            </div>
+            {me.isReady && (
+              <span className="flex items-center gap-1.5 text-sm font-medium text-go">
+                <CheckOutlined /> Ready
+              </span>
+            )}
+          </div>
+          <div className="mx-auto max-w-md">
+            <BingoBoard hidden={!me.isReady} numbers={myCard?.numbers} marked={myCard?.marked} />
+          </div>
+        </section>
+      </div>
+
+      <aside className="space-y-5">
+        <section className="panel p-5">
+          <Eyebrow>Game code</Eyebrow>
+          <button
+            type="button"
+            onClick={copyGameCode}
+            aria-label="Copy game code"
+            className="mt-3 grid w-full cursor-pointer grid-cols-6 gap-1.5"
+          >
+            {game.gameCode.split("").map((ch, i) => (
+              <span
+                key={i}
+                className="flex aspect-[4/5] items-center justify-center rounded-lg border border-line bg-ink-800 font-mono text-xl font-bold text-fg transition-colors hover:border-ink-700"
+              >
+                {ch}
+              </span>
+            ))}
+          </button>
+          <div className="mt-3 flex items-center justify-between text-xs text-subtle">
+            <span>
+              Players {opponent ? 2 : 1} / {game.maxPlayers}
+            </span>
+            <button type="button" onClick={copyGameCode} className="cursor-pointer font-medium text-muted hover:text-fg">
+              {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
+        </section>
+
+        {isWaiting && !opponent && <InvitePlayerPanel gameId={game._id} />}
+
+        <section className="panel p-5">
+          <Eyebrow>Rules</Eyebrow>
+          <ol className="mt-3 space-y-3 text-sm text-muted">
+            {[
+              "Both players get the same 25 numbers, shuffled differently.",
+              "Take turns calling a number. It's stamped on both cards.",
+              "Complete 5 lines — rows, columns or diagonals — to spell BINGO.",
+            ].map((rule, i) => (
+              <li key={rule} className="flex gap-3">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-line text-[11px] font-semibold text-fg">
+                  {i + 1}
+                </span>
+                {rule}
+              </li>
+            ))}
+          </ol>
+        </section>
+      </aside>
+    </div>
+  );
+
+  /* ------------------------------------------------------------------ */
+  /* In-game / result                                                     */
+  /* ------------------------------------------------------------------ */
+  const resultPanel = isGameFinished && (
+    <section
+      className={`panel animate-rise overflow-hidden border-t-4 px-6 py-8 text-center md:px-10 ${
+        me.isWinner ? "border-t-accent" : "border-t-ink-700"
+      }`}
+    >
+      <span
+        className={`mx-auto flex h-14 w-14 items-center justify-center rounded-full text-2xl ${
+          me.isWinner ? "bg-accent text-accent-ink" : "bg-ink-800 text-muted"
+        }`}
+      >
+        {me.isWinner ? <TrophyFilled /> : <FlagOutlined />}
+      </span>
+      <div className={`font-display mt-4 text-4xl md:text-5xl ${me.isWinner ? "text-accent" : "text-fg"}`}>
+        {me.isWinner ? "VICTORY" : "DEFEAT"}
+      </div>
+      <p className="mt-2 text-muted">
+        {me.isWinner ? "You completed BINGO first." : `${opponentName} completed BINGO first.`}
+      </p>
+
+      <div className="mx-auto mt-6 flex max-w-xs divide-x divide-line rounded-xl border border-line">
+        <div className="flex-1 px-4 py-3">
+          <div className="text-2xl font-bold text-fg">{completedLinesCount}</div>
+          <div className="text-xs text-subtle">Your lines</div>
+        </div>
+        <div className="flex-1 px-4 py-3">
+          <div className="text-2xl font-bold text-fg">{calledCount}</div>
+          <div className="text-xs text-subtle">Numbers called</div>
+        </div>
+      </div>
+
+      {!game.rematchGameId && (
+        <div className="mt-6 min-h-6 text-sm">
+          {!opponent ? (
+            <span className="text-muted">Your opponent left. Start a new game and invite them back.</span>
+          ) : iWantRematch ? (
+            <span className="inline-flex items-center gap-2 text-muted">
+              <Spin size="small" /> Waiting for {opponentName} to accept…
+            </span>
+          ) : opponentWantsRematch ? (
+            <span className="inline-flex items-center gap-2 rounded-full border border-accent/40 px-3 py-1 font-medium text-accent">
+              <ReloadOutlined /> {opponentName} wants a rematch
+            </span>
+          ) : null}
+        </div>
+      )}
+
+      <div className="mt-5 flex flex-col justify-center gap-3 sm:flex-row">
+        {game.rematchGameId ? (
+          <Button
+            type="primary"
+            size="large"
+            icon={<ReloadOutlined />}
+            onClick={() => navigate(`/games/${game.rematchGameId}`)}
+          >
+            Go to rematch
+          </Button>
+        ) : !opponent ? (
+          <Button type="primary" size="large" onClick={() => navigate("/")}>
+            Start new game
+          </Button>
+        ) : iWantRematch ? (
+          <Button size="large" loading={rematchLoading} onClick={handleCancelRematch}>
+            Cancel request
+          </Button>
+        ) : (
+          <Button
+            type="primary"
+            size="large"
+            icon={<ReloadOutlined />}
+            loading={rematchLoading}
+            onClick={handleRematch}
+          >
+            {opponentWantsRematch ? "Accept rematch" : "Play again"}
+          </Button>
+        )}
+        <Button size="large" onClick={() => navigate("/")}>
+          Back to home
+        </Button>
+      </div>
+    </section>
+  );
+
+  const turnLabel = isGameFinished ? (
+    <span className="text-sm font-medium text-muted">Match over</span>
+  ) : isMyTurn ? (
+    <span className="rounded-full bg-go px-3.5 py-1 text-sm font-bold text-ink-950">Your turn</span>
+  ) : (
+    <span className="rounded-full border border-line px-3.5 py-1 text-sm font-medium text-muted">
+      Opponent's turn
+    </span>
+  );
+
+  const match = (
+    <div className="space-y-5">
+      {resultPanel}
+
+      <section className="panel px-4 py-5 md:px-8">
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+          <PlayerSeat
+            compact
+            name={me.userId.name}
+            caption="You"
+            isMe
+            isTurn={isMyTurn}
+            isWinner={isGameFinished && me.isWinner}
+          />
+          <div className="flex flex-col items-center gap-2">
+            {turnLabel}
+            <div className="text-xs text-subtle">
+              {isGameFinished ? `${calledCount} calls` : `Round ${calledCount + 1}`}
+            </div>
+          </div>
+          <PlayerSeat
+            compact
+            name={opponent?.userId.name ?? "Opponent"}
+            caption="Opponent"
+            isTurn={isOpponentTurn}
+            isWinner={isGameFinished && !!opponent?.isWinner}
+          />
+        </div>
+      </section>
+
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <section
+          className={`panel p-4 transition-colors md:p-8 ${isMyTurn ? "border-go/50!" : ""}`}
+        >
+          <div className="mx-auto max-w-md space-y-3 sm:space-y-4">
+            <BingoLetters lines={completedLinesCount} />
+            <BingoBoard
+              numbers={myCard?.numbers}
+              marked={myCard?.marked}
+              latest={game.currentNumber}
+              playable={isMyTurn}
+              locked={!isMyTurn}
+              selectingNumber={selectingNumber}
+              onSelect={handleSelectNumber}
+            />
+            <p className="pt-1 text-center text-sm text-muted">
+              {isGameFinished
+                ? "Final card"
+                : isMyTurn
+                  ? "Pick any open number to call it."
+                  : `${opponentName} is picking a number…`}
+            </p>
+          </div>
+        </section>
+
+        <aside className="space-y-5">
+          <section className="panel p-5">
+            <CalledNumbers called={game.calledNumbers ?? []} />
+          </section>
+
+          <section className="panel space-y-5 p-5">
+            {[
+              { label: "Lines", value: completedLinesCount, total: TOTAL_LINES, bar: "bg-accent" },
+              { label: "Numbers called", value: calledCount, total: TOTAL_NUMBERS, bar: "bg-muted" },
+            ].map((stat) => (
+              <div key={stat.label}>
+                <div className="flex items-baseline justify-between">
+                  <Eyebrow>{stat.label}</Eyebrow>
+                  <span className="font-semibold text-fg tabular-nums">
+                    {stat.value}
+                    <span className="text-subtle"> / {stat.total}</span>
+                  </span>
+                </div>
+                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-ink-800">
+                  <div
+                    className={`h-full rounded-full ${stat.bar} transition-all duration-500`}
+                    style={{ width: `${Math.min(100, (stat.value / stat.total) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </section>
+        </aside>
+      </div>
+    </div>
+  );
+
+  const [statusText, statusDot] = STATUS_LABEL[game.status];
+
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="mx-auto max-w-6xl px-4 py-6 md:px-8 md:py-8">
       {isGameFinished && me.isWinner && (
         <Confetti
           width={width}
           height={height}
-          numberOfPieces={200}
+          numberOfPieces={180}
           recycle={false}
+          colors={CONFETTI_COLORS}
         />
       )}
-      {/* Header */}
-      <header className="border-b bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 md:px-8">
-          <div>
-            <Button
-              size="small"
-              icon={<BackwardOutlined />}
-              onClick={() => navigate("/")}
-              className="rounded-xl bg-violet-500! px-6 text-white!"
-            >
-              Back to Home
-            </Button>
-            <div>
-              <Title level={3} className="mb-0!">
-                Bingo
-              </Title>
 
-              <Text type="secondary">
-                {isWaiting
-                  ? opponent
-                    ? "Opponent joined — get ready!"
-                    : "Waiting for your opponent"
-                  : isStarted
-                    ? "Game in progress"
-                    : "Game finished"}
-              </Text>
-            </div>
-          </div>
-
-          <Tag
-            color={isWaiting ? "gold" : isStarted ? "green" : "default"}
-            className="m-0! rounded-full! px-4! py-1.5!"
-          >
-            {game.status.toUpperCase()}
-          </Tag>
+      <div className="mb-5 flex items-center justify-between gap-3">
+        <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/")}>
+          <span className="hidden sm:inline">Home</span>
+        </Button>
+        <div className="flex items-center gap-4 text-sm">
+          <span className="hidden font-mono text-subtle sm:inline">#{game.gameCode}</span>
+          <span className="flex items-center gap-2 font-medium text-muted">
+            <span className={`h-2 w-2 rounded-full ${statusDot} ${isStarted ? "animate-pulse" : ""}`} />
+            {statusText}
+          </span>
         </div>
-      </header>
+      </div>
 
-      <main className="mx-auto max-w-6xl px-4 py-6 md:px-8 md:py-10">
-        <div
-          className={
-            isStarted || isGameFinished
-              ? "mx-auto max-w-lg"
-              : "grid grid-cols-1 gap-6 md:grid-cols-3"
-          }
-        >
-          {/* LEFT COLUMN — all status & info */}
-          {!(isStarted || isGameFinished) && (
-            <div className="space-y-6 md:col-span-1">
-              {/* Game Code */}
-              <Card variant="borderless" className="rounded-2xl! shadow-sm">
-                <Text
-                  type="secondary"
-                  className="text-xs font-semibold tracking-wider"
-                >
-                  GAME CODE
-                </Text>
-
-                <div className="mt-2 flex items-center gap-3">
-                  <span className="font-mono text-2xl font-bold tracking-[0.2em] text-gray-900">
-                    {game.gameCode}
-                  </span>
-
-                  <Button
-                    type="text"
-                    icon={copied ? <CheckCircleOutlined /> : <CopyOutlined />}
-                    onClick={copyGameCode}
-                  />
-                </div>
-
-                <Text type="secondary" className="mt-2 block text-sm">
-                  {opponent
-                    ? "Both players have joined."
-                    : "Share this code with your opponent."}
-                </Text>
-              </Card>
-
-              {/* Player count */}
-              <Card variant="borderless" className="rounded-2xl! shadow-sm">
-                <Text
-                  type="secondary"
-                  className="text-xs font-semibold tracking-wider"
-                >
-                  PLAYERS
-                </Text>
-
-                <div className="mt-2 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-violet-50">
-                      <UserOutlined className="text-lg text-violet-600" />
-                    </div>
-
-                    <div>
-                      <div className="text-2xl font-bold">
-                        {playerCount}
-                        <span className="text-gray-400">
-                          {" "}
-                          / {game.maxPlayers}
-                        </span>
-                      </div>
-
-                      <Text type="secondary" className="text-sm">
-                        {opponent ? "Players connected" : "Waiting for player"}
-                      </Text>
-                    </div>
-                  </div>
-
-                  {opponent && <Tag color="success">Full</Tag>}
-                </div>
-              </Card>
-
-              {/* Players list */}
-              <Card
-                variant="borderless"
-                className="rounded-2xl! shadow-sm"
-                title="Players"
-              >
-                <div className="space-y-3">
-                  {/* YOU */}
-                  <div className="flex items-center justify-between rounded-xl border border-violet-100 bg-violet-50 px-4 py-3">
-                    <div className="flex items-center gap-3">
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-violet-200 font-semibold text-violet-700">
-                        {me.userId.name?.charAt(0)?.toUpperCase() || "?"}
-                      </div>
-
-                      <div>
-                        <div className="font-medium">
-                          {me.userId.name}
-                          <Tag color="purple" className="ml-2">
-                            You
-                          </Tag>
-                          {me.userId._id === game.hostId && (
-                            <Tag color="gold">Host</Tag>
-                          )}
-                        </div>
-
-                        <Text type="secondary" className="text-xs">
-                          {me.isReady ? "Ready" : "Not ready"}
-                        </Text>
-                      </div>
-                    </div>
-
-                    {me.isReady ? (
-                      <CheckCircleOutlined className="text-lg text-green-500" />
-                    ) : (
-                      <span className="h-2.5 w-2.5 rounded-full bg-gray-300" />
-                    )}
-                  </div>
-
-                  {/* OPPONENT */}
-                  {opponent ? (
-                    <div className="flex items-center justify-between rounded-xl border border-gray-100 bg-gray-50 px-4 py-3">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gray-200 font-semibold text-gray-600">
-                          {opponent.userId.name?.charAt(0)?.toUpperCase() ||
-                            "?"}
-                        </div>
-
-                        <div>
-                          <div className="font-medium">
-                            {opponent.userId.name}
-                          </div>
-
-                          <Text type="secondary" className="text-xs">
-                            {opponent.isReady ? "Ready" : "Not ready"}
-                          </Text>
-                        </div>
-                      </div>
-
-                      {opponent.isReady ? (
-                        <CheckCircleOutlined className="text-lg text-green-500" />
-                      ) : (
-                        <span className="h-2.5 w-2.5 rounded-full bg-gray-300" />
-                      )}
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-3 rounded-xl border border-dashed border-gray-300 px-4 py-3">
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gray-100">
-                        <UserOutlined className="text-gray-400" />
-                      </div>
-
-                      <div>
-                        <div className="font-medium text-gray-400">
-                          Waiting for player...
-                        </div>
-
-                        <Text type="secondary" className="text-xs">
-                          Share the game code to invite them
-                        </Text>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </Card>
-
-              {/* Status message card (contextual) */}
-              {isWaiting && !opponent && (
-                <Card variant="borderless" className="rounded-2xl! shadow-sm">
-                  <div className="flex flex-col items-center py-6 text-center">
-                    <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-violet-50">
-                      <UserOutlined className="text-xl text-violet-600" />
-                    </div>
-
-                    <Title level={5} className="mb-1!">
-                      Waiting for your opponent
-                    </Title>
-
-                    <Text type="secondary" className="text-sm">
-                      Share <strong>{game.gameCode}</strong> to invite them.
-                    </Text>
-
-                    <Button
-                      type="primary"
-                      icon={<CopyOutlined />}
-                      className="mt-4 rounded-xl"
-                      onClick={copyGameCode}
-                    >
-                      {copied ? "Copied!" : "Copy Game Code"}
-                    </Button>
-                  </div>
-                </Card>
-              )}
-
-              {isWaiting && opponent && !me.isReady && (
-                <Card variant="borderless" className="!rounded-2xl shadow-sm">
-                  <div className="flex flex-col items-center py-6 text-center">
-                    <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-violet-50">
-                      <CheckCircleOutlined className="text-xl text-violet-600" />
-                    </div>
-
-                    <Title level={5} className="!mb-1">
-                      Ready to play?
-                    </Title>
-
-                    <Text type="secondary" className="text-sm">
-                      Your card is revealed after you click Ready.
-                    </Text>
-
-                    <Button
-                      type="primary"
-                      size="large"
-                      icon={<CheckCircleOutlined />}
-                      onClick={handleToggleReady}
-                      loading={readyLoading}
-                      className="mt-4 h-11 min-w-40 rounded-xl px-6"
-                    >
-                      Ready
-                    </Button>
-                  </div>
-                </Card>
-              )}
-
-              {isStarted && (
-                <Card variant="borderless" className="!rounded-2xl shadow-sm">
-                  <div className="flex flex-col items-center py-5 text-center">
-                    <CheckCircleOutlined className="text-3xl text-green-500" />
-
-                    <Title level={5} className="!mb-1 !mt-3">
-                      Game Started!
-                    </Title>
-
-                    <Text type="secondary" className="text-sm">
-                      Let the Bingo begin!
-                    </Text>
-                  </div>
-                </Card>
-              )}
-            </div>
-          )}
-
-          {/* RIGHT COLUMN — bingo card */}
-          <div
-            className={isStarted || isGameFinished ? "w-full" : "md:col-span-2"}
-          >
-            {(isStarted || isGameFinished) && (
-              <div className="flex justify-between items-center bg-white p-4 rounded-2xl shadow-sm mb-6 border border-gray-100">
-                <div className="flex items-center gap-3">
-                  <div className="bg-violet-100 text-violet-700 font-bold h-10 w-10 rounded-full flex items-center justify-center">
-                    {me.userId.name?.charAt(0)?.toUpperCase()}
-                  </div>
-                  <div>
-                    <div className="font-semibold text-gray-800 text-sm sm:text-base">
-                      {me.userId.name}
-                    </div>
-                    <div className="text-xs text-violet-600 font-medium">
-                      You
-                    </div>
-                  </div>
-                </div>
-
-                <div className="text-sm font-bold text-gray-300 px-4">VS</div>
-
-                <div className="flex items-center gap-3 flex-row-reverse text-right">
-                  <div className="bg-gray-100 text-gray-600 font-bold h-10 w-10 rounded-full flex items-center justify-center">
-                    {opponent?.userId.name?.charAt(0)?.toUpperCase() || "?"}
-                  </div>
-                  <div>
-                    <div className="font-semibold text-gray-800 text-sm sm:text-base">
-                      {opponent?.userId.name || "Opponent"}
-                    </div>
-                    <div className="text-xs text-gray-400 font-medium">
-                      Opponent
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {(isStarted || isGameFinished) &&
-              game.calledNumbers &&
-              game.calledNumbers.length > 0 && (
-                <Card
-                  variant="borderless"
-                  className="mb-6 !rounded-2xl shadow-sm border border-gray-100 text-center"
-                >
-                  <div className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-3">
-                    Last Called Numbers
-                  </div>
-                  <div className="flex items-center justify-center gap-2 flex-wrap">
-                    {game.calledNumbers
-                      .slice(-6)
-                      .reverse()
-                      .map((num, i) => (
-                        <div
-                          key={num}
-                          className={`flex items-center justify-center rounded-full font-bold transition-all duration-300 ${
-                            i === 0
-                              ? "h-12 w-12 bg-violet-600 text-white text-lg scale-110 shadow-md animate-pulse"
-                              : "h-9 w-9 bg-gray-100 text-gray-500 text-sm"
-                          }`}
-                        >
-                          {num}
-                        </div>
-                      ))}
-                  </div>
-                </Card>
-              )}
-            <div className="mb-4 flex justify-center">
-              {isGameFinished ? (
-                <Tag color="default" className="!px-4 !py-1.5">
-                  Game Finished
-                </Tag>
-              ) : isMyTurn ? (
-                <Tag color="green" className="!px-4 !py-1.5">
-                  🎯 Your Turn — Select a Number
-                </Tag>
-              ) : (
-                <Tag color="orange" className="!px-4 !py-1.5">
-                  ⏳ Opponent's Turn
-                </Tag>
-              )}
-            </div>
-            {isGameFinished && (
-              <Card
-                variant="borderless"
-                className="mb-6 !rounded-2xl shadow-sm"
-              >
-                <div className="py-6 text-center">
-                  {me.isWinner ? (
-                    <>
-                      <div className="text-4xl">🏆</div>
-
-                      <Title level={3} className="!mb-1">
-                        You Won!
-                      </Title>
-
-                      <Text type="secondary">Congratulations!</Text>
-                    </>
-                  ) : (
-                    <>
-                      <div className="text-4xl">😔</div>
-
-                      <Title level={3} className="!mb-1">
-                        Game Over
-                      </Title>
-
-                      <Text type="secondary">
-                        {opponent?.userId.name || "Your opponent"} won the game.
-                      </Text>
-                    </>
-                  )}
-
-                  <div className="mt-6 flex flex-col sm:flex-row justify-center gap-3">
-                    <Button
-                      type="primary"
-                      size="large"
-                      onClick={() => navigate("/")}
-                      className="rounded-xl px-6 bg-violet-600 hover:bg-violet-700 border-none"
-                    >
-                      Play Again / Create Game
-                    </Button>
-                    <Button
-                      size="large"
-                      onClick={() => navigate("/")}
-                      className="rounded-xl px-6"
-                    >
-                      Back to Home
-                    </Button>
-                  </div>
-                </div>
-              </Card>
-            )}
-            {me.isReady || isStarted ? (
-              <Card
-                variant="borderless"
-                className="!rounded-2xl shadow-sm"
-                title={
-                  <div className="flex items-center justify-between">
-                    <span className="text-lg font-semibold">
-                      Your Bingo Card
-                    </span>
-
-                    {me.isReady && (
-                      <Tag color="success" icon={<CheckCircleOutlined />}>
-                        Ready
-                      </Tag>
-                    )}
-                  </div>
-                }
-              >
-                <div className="mx-auto max-w-md">
-                  <div className="mb-3 grid grid-cols-5 gap-2">
-                    {["B", "I", "N", "G", "O"].map((letter, index) => {
-                      const isActive = completedLinesCount > index;
-                      return (
-                        <div
-                          key={letter}
-                          className={`flex h-10 items-center justify-center rounded-lg font-bold transition-all duration-300 ${
-                            isActive
-                              ? "bg-violet-600 text-white shadow-md scale-105"
-                              : "bg-gray-100 text-gray-400 border border-gray-200"
-                          }`}
-                        >
-                          {letter}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="grid grid-cols-5 gap-2">
-                    {myCard.numbers.flatMap((row, rowIndex) =>
-                      row.map((number, colIndex) => {
-                        const marked = myCard.marked[rowIndex][colIndex];
-
-                        const isCalled = game?.calledNumbers?.includes(number);
-
-                        const canSelect = isStarted && isMyTurn && !isCalled;
-                        return (
-                          <button
-                            key={`${rowIndex}-${colIndex}`}
-                            type="button"
-                            onClick={() => handleSelectNumber(number)}
-                            disabled={!canSelect || selectingNumber !== null}
-                            className={`
-                              aspect-square rounded-xl border
-                              text-lg font-bold transition-all
-                              cursor-pointer
-                             ${
-                               marked
-                                 ? "border-violet-600 bg-violet-600 text-white shadow-md"
-                                 : isCalled
-                                   ? "border-gray-300 bg-gray-100 text-gray-400"
-                                   : "border-gray-200 bg-white text-gray-800"
-                             }
-                              ${
-                                isStarted && !marked
-                                  ? "hover:-translate-y-0.5 hover:border-violet-400 hover:bg-violet-50"
-                                  : ""
-                              }
-                              ${!isStarted ? "cursor-default opacity-80" : ""}
-                              ${
-                                canSelect && !marked
-                                  ? "hover:-translate-y-0.5 hover:border-violet-400 hover:bg-violet-50"
-                                  : ""
-                              }
-                            `}
-                          >
-                            {number}
-                            {isCalled && !marked && (
-                              <span className="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-gray-400 text-[10px] text-white">
-                                ✓
-                              </span>
-                            )}
-                          </button>
-                        );
-                      }),
-                    )}
-                  </div>
-                </div>
-
-                {isWaiting && (
-                  <div className="mt-8 flex justify-center">
-                    <Button
-                      type="default"
-                      size="large"
-                      icon={<CheckCircleOutlined />}
-                      onClick={handleToggleReady}
-                      loading={readyLoading}
-                      className="h-12 min-w-48 rounded-xl px-8"
-                    >
-                      Not Ready
-                    </Button>
-                  </div>
-                )}
-              </Card>
-            ) : (
-              <Card
-                variant="borderless"
-                className="flex h-full min-h-[320px] items-center justify-center !rounded-2xl shadow-sm"
-              >
-                <div className="flex h-full flex-col items-center justify-center py-16 text-center">
-                  <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-gray-100">
-                    <UserOutlined className="text-xl text-gray-400" />
-                  </div>
-
-                  <Text type="secondary">
-                    Your card will appear here once you're ready.
-                  </Text>
-                </div>
-              </Card>
-            )}
-          </div>
-        </div>
-      </main>
+      {isWaiting ? lobby : match}
     </div>
   );
 };

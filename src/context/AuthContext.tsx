@@ -13,6 +13,7 @@ import {
   userHasPermission,
   userHasRole,
 } from "../utils/permission";
+import { disconnectSocket, reconnectSocket } from "../utils/socketInstance";
 import type { AuthUser } from "../utils/token.service";
 import {
   getAccessToken,
@@ -66,6 +67,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     async (token: string) => {
       console.log("token in context", token);
       setAccessToken(token);
+      reconnectSocket();
       setLoading(true);
       await loadUser();
     },
@@ -73,6 +75,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   );
 
   const logout = useCallback(() => {
+    disconnectSocket();
     removeTokens();
     setUser(null);
   }, []);

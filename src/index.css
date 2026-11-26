@@ -1,8 +1,148 @@
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@400;500;600;700;800&family=Bungee&display=swap");
 @import "tailwindcss";
 
+/* Game shell design tokens. Applied via `font-game` / `bg-ink-*` etc. inside the
+   game shell only, so the login page keeps its own look. */
+@theme {
+  --font-game: "Outfit", system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* Display face is reserved for the wordmark, B-I-N-G-O letters and results. */
+  --font-display: "Bungee", "Outfit", system-ui, sans-serif;
+
+  --color-ink-950: #0e0d12; /* page */
+  --color-ink-900: #16151c; /* panels */
+  --color-ink-800: #1e1d26; /* raised: tiles, inputs */
+  --color-ink-700: #2a2833; /* hover / strong borders */
+  --color-line: #27252f; /* hairlines */
+  --color-fg: #ecebf1;
+  --color-muted: #9c99aa;
+  --color-subtle: #6d6a7b;
+
+  --color-accent: #ffc53d; /* dauber yellow — used sparingly */
+  --color-accent-ink: #241a00;
+  --color-go: #3ddc97; /* your turn / ready */
+  --color-stop: #ff6b6b;
+
+  --animate-stamp: stamp 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  --animate-rise: rise 300ms ease-out both;
+
+  @keyframes stamp {
+    0% { transform: scale(1.6); opacity: 0; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
 
 .ant-drawer-mask {
   backdrop-filter: blur(2px);
   -webkit-backdrop-filter: blur(2px);
+}
+
+/* ---------- Game shell ---------- */
+
+.panel {
+  background: var(--color-ink-900);
+  border: 1px solid var(--color-line);
+  border-radius: 1.25rem;
+}
+
+.eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--color-subtle);
+}
+
+/* ---------- Bingo board ---------- */
+
+/* A number cell: a physical-feeling key with a slight bottom lip. */
+.tile {
+  position: relative;
+  isolation: isolate;
+  aspect-ratio: 1;
+  border-radius: 0.875rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg);
+  background: var(--color-ink-800);
+  border: 1px solid var(--color-line);
+  box-shadow: inset 0 -3px 0 rgb(0 0 0 / 0.28);
+  transition: transform 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+.tile-playable {
+  cursor: pointer;
+}
+.tile-playable:hover {
+  transform: translateY(-2px);
+  background: var(--color-ink-700);
+  border-color: #3a3846;
+}
+.tile-playable:active {
+  transform: translateY(1px);
+  box-shadow: inset 0 -1px 0 rgb(0 0 0 / 0.28);
+}
+.tile-locked {
+  cursor: not-allowed;
+  color: var(--color-subtle);
+}
+
+/* Marked = a dauber stamp under the number. */
+.tile-marked {
+  color: var(--color-accent-ink);
+}
+.tile-marked::before {
+  content: "";
+  position: absolute;
+  inset: 11%;
+  z-index: -1;
+  border-radius: 9999px;
+  background: var(--color-accent);
+  opacity: 0.95;
+  animation: var(--animate-stamp);
+}
+.tile-latest {
+  border-color: var(--color-accent);
+}
+
+/* Bingo ball: solid shell with a white centre disc holding the number. */
+.ball {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: var(--ball, var(--color-accent));
+  box-shadow: inset 0 -4px 0 rgb(0 0 0 / 0.18);
+}
+.ball > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 62%;
+  height: 62%;
+  border-radius: 9999px;
+  background: #fff;
+  color: #17161d;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.ball-muted {
+  background: var(--color-ink-800);
+  border: 1px solid var(--color-line);
+  box-shadow: none;
+  color: var(--color-muted);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile-marked::before,
+  .animate-rise,
+  .animate-stamp {
+    animation: none !important;
+  }
 }
