@@ -1,11 +1,15 @@
 import {
+  AppstoreOutlined,
   ArrowLeftOutlined,
   CheckOutlined,
   CopyOutlined,
   FlagOutlined,
+  HomeOutlined,
   LinkOutlined,
+  PlusOutlined,
   ReloadOutlined,
   TrophyFilled,
+  TrophyOutlined,
 } from "@ant-design/icons";
 import { App, Button, Spin } from "antd";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -173,6 +177,8 @@ const GameLobby = () => {
   const [copied, setCopied] = useState(false);
   const [readyLoading, setReadyLoading] = useState(false);
   const [rematchLoading, setRematchLoading] = useState(false);
+  /** Game id whose final board is being previewed instead of the result screen. */
+  const [boardViewFor, setBoardViewFor] = useState<string | null>(null);
   const { user } = useAuth();
   const myId = String(user?._id ?? "");
 
@@ -638,85 +644,145 @@ const GameLobby = () => {
   /* ------------------------------------------------------------------ */
   /* In-game / result                                                     */
   /* ------------------------------------------------------------------ */
-  const resultPanel = isGameFinished && (
-    <section
-      className={`panel animate-rise overflow-hidden border-t-4 px-6 py-8 text-center md:px-10 ${
-        me.isWinner ? "border-t-accent" : "border-t-ink-700"
-      }`}
-    >
-      <span
-        className={`mx-auto flex h-14 w-14 items-center justify-center rounded-full text-2xl ${
-          me.isWinner ? "bg-accent text-accent-ink" : "bg-ink-800 text-muted"
-        }`}
-      >
-        {me.isWinner ? <TrophyFilled /> : <FlagOutlined />}
-      </span>
-      <div className={`font-display mt-4 text-4xl md:text-5xl ${me.isWinner ? "text-accent" : "text-fg"}`}>
-        {me.isWinner ? "VICTORY" : "DEFEAT"}
-      </div>
-      <p className="mt-2 text-muted">
-        {me.isWinner ? "You completed BINGO first." : `${opponentName} completed BINGO first.`}
-      </p>
+  const showBoard = boardViewFor === game._id;
+  const resultTitle = me.isWinner ? "VICTORY" : "DEFEAT";
+  const resultLine = me.isWinner
+    ? "You completed BINGO first."
+    : `${opponentName} completed BINGO first.`;
 
-      <div className="mx-auto mt-6 flex max-w-xs divide-x divide-line rounded-xl border border-line">
-        <div className="flex-1 px-4 py-3">
-          <div className="text-2xl font-bold text-fg">{completedLinesCount}</div>
-          <div className="text-xs text-subtle">Your lines</div>
-        </div>
-        <div className="flex-1 px-4 py-3">
-          <div className="text-2xl font-bold text-fg">{calledCount}</div>
-          <div className="text-xs text-subtle">Numbers called</div>
-        </div>
-      </div>
+  /** Rematch progress line, shared by the result screen and the board view. */
+  const rematchStatus = !game.rematchGameId && (
+    <div className="min-h-6 text-sm">
+      {!opponent ? (
+        <span className="text-muted">Your opponent left. Start a new game and invite them back.</span>
+      ) : iWantRematch ? (
+        <span className="inline-flex items-center gap-2 text-muted">
+          <Spin size="small" /> Waiting for {opponentName} to accept…
+        </span>
+      ) : opponentWantsRematch ? (
+        <span className="inline-flex items-center gap-2 rounded-full border border-accent/40 px-3 py-1 font-medium text-accent">
+          <ReloadOutlined /> {opponentName} wants a rematch
+        </span>
+      ) : null}
+    </div>
+  );
 
-      {!game.rematchGameId && (
-        <div className="mt-6 min-h-6 text-sm">
-          {!opponent ? (
-            <span className="text-muted">Your opponent left. Start a new game and invite them back.</span>
-          ) : iWantRematch ? (
-            <span className="inline-flex items-center gap-2 text-muted">
-              <Spin size="small" /> Waiting for {opponentName} to accept…
-            </span>
-          ) : opponentWantsRematch ? (
-            <span className="inline-flex items-center gap-2 rounded-full border border-accent/40 px-3 py-1 font-medium text-accent">
-              <ReloadOutlined /> {opponentName} wants a rematch
-            </span>
-          ) : null}
-        </div>
+  /** Rematch + view toggle + home, shared by the result screen and the board view. */
+  const finishedActions = (size: "middle" | "large") => (
+    <div className="flex flex-wrap justify-center gap-3">
+      {game.rematchGameId ? (
+        <Button
+          type="primary"
+          size={size}
+          icon={<ReloadOutlined />}
+          onClick={() => navigate(`/games/${game.rematchGameId}`)}
+        >
+          Go to rematch
+        </Button>
+      ) : !opponent ? (
+        <Button type="primary" size={size} icon={<PlusOutlined />} onClick={() => navigate("/")}>
+          New game
+        </Button>
+      ) : iWantRematch ? (
+        <Button size={size} loading={rematchLoading} onClick={handleCancelRematch}>
+          Cancel request
+        </Button>
+      ) : (
+        <Button
+          type="primary"
+          size={size}
+          icon={<ReloadOutlined />}
+          loading={rematchLoading}
+          onClick={handleRematch}
+        >
+          {opponentWantsRematch ? "Accept rematch" : "Rematch"}
+        </Button>
       )}
 
-      <div className="mt-5 flex flex-col justify-center gap-3 sm:flex-row">
-        {game.rematchGameId ? (
-          <Button
-            type="primary"
-            size="large"
-            icon={<ReloadOutlined />}
-            onClick={() => navigate(`/games/${game.rematchGameId}`)}
-          >
-            Go to rematch
-          </Button>
-        ) : !opponent ? (
-          <Button type="primary" size="large" onClick={() => navigate("/")}>
-            Start new game
-          </Button>
-        ) : iWantRematch ? (
-          <Button size="large" loading={rematchLoading} onClick={handleCancelRematch}>
-            Cancel request
-          </Button>
-        ) : (
-          <Button
-            type="primary"
-            size="large"
-            icon={<ReloadOutlined />}
-            loading={rematchLoading}
-            onClick={handleRematch}
-          >
-            {opponentWantsRematch ? "Accept rematch" : "Play again"}
-          </Button>
-        )}
-        <Button size="large" onClick={() => navigate("/")}>
-          Back to home
-        </Button>
+      <Button
+        size={size}
+        icon={showBoard ? <TrophyOutlined /> : <AppstoreOutlined />}
+        onClick={() => setBoardViewFor(showBoard ? null : game._id)}
+      >
+        {showBoard ? "Show result" : "View board"}
+      </Button>
+
+      <Button size={size} icon={<HomeOutlined />} onClick={() => navigate("/")}>
+        Home
+      </Button>
+    </div>
+  );
+
+  /** Full-screen result that replaces the board when the match ends. */
+  const resultScreen = (
+    <div className="fixed inset-0 z-40 overflow-y-auto bg-ink-950">
+      <div className="animate-rise flex min-h-full flex-col items-center justify-center px-4 py-12 text-center">
+        <span
+          className={`flex h-20 w-20 items-center justify-center rounded-full text-4xl ${
+            me.isWinner ? "bg-accent text-accent-ink" : "border border-line bg-ink-900 text-muted"
+          }`}
+        >
+          {me.isWinner ? <TrophyFilled /> : <FlagOutlined />}
+        </span>
+
+        <div className="eyebrow mt-8">Match over · #{game.gameCode}</div>
+        <h1
+          className={`font-display mt-3 text-6xl leading-none md:text-8xl ${
+            me.isWinner ? "text-accent" : "text-fg"
+          }`}
+        >
+          {resultTitle}
+        </h1>
+        <p className="mt-4 text-lg text-muted">{resultLine}</p>
+
+        {/* Scoreline */}
+        <div className="panel mt-10 grid w-full max-w-lg grid-cols-[1fr_auto_1fr] items-center gap-4 px-5 py-6">
+          <PlayerSeat compact name={me.userId.name} caption="You" isMe isWinner={me.isWinner} />
+          <div className="flex divide-x divide-line rounded-xl border border-line">
+            <div className="px-4 py-2">
+              <div className="text-xl font-bold text-fg tabular-nums">{completedLinesCount}</div>
+              <div className="text-[11px] text-subtle">Your lines</div>
+            </div>
+            <div className="px-4 py-2">
+              <div className="text-xl font-bold text-fg tabular-nums">{calledCount}</div>
+              <div className="text-[11px] text-subtle">Calls</div>
+            </div>
+          </div>
+          <PlayerSeat
+            compact
+            name={opponent?.userId.name ?? "Opponent"}
+            caption="Opponent"
+            isWinner={!me.isWinner}
+          />
+        </div>
+
+        <div className="mt-8">{rematchStatus}</div>
+        <div className="mt-4">{finishedActions("large")}</div>
+      </div>
+    </div>
+  );
+
+  /** Compact result bar shown above the final board. */
+  const finishedBar = (
+    <section className="panel flex flex-col items-center justify-between gap-4 px-5 py-4 text-center md:flex-row md:text-left">
+      <div className="flex items-center gap-3">
+        <span
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
+            me.isWinner ? "bg-accent text-accent-ink" : "bg-ink-800 text-muted"
+          }`}
+        >
+          {me.isWinner ? <TrophyFilled /> : <FlagOutlined />}
+        </span>
+        <div>
+          <div className={`font-display text-lg ${me.isWinner ? "text-accent" : "text-fg"}`}>
+            {resultTitle}
+          </div>
+          <div className="text-sm text-muted">{resultLine}</div>
+        </div>
+      </div>
+      <div className="flex flex-col items-center gap-2 md:items-end">
+        {finishedActions("middle")}
+        {rematchStatus}
       </div>
     </section>
   );
@@ -733,7 +799,7 @@ const GameLobby = () => {
 
   const match = (
     <div className="space-y-5">
-      {resultPanel}
+      {isGameFinished && finishedBar}
 
       <section className="panel px-4 py-5 md:px-8">
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
@@ -829,8 +895,12 @@ const GameLobby = () => {
           numberOfPieces={180}
           recycle={false}
           colors={CONFETTI_COLORS}
+          // Sit above the full-screen result overlay.
+          style={{ position: "fixed", zIndex: 50, pointerEvents: "none" }}
         />
       )}
+
+      {isGameFinished && !showBoard && resultScreen}
 
       <div className="mb-5 flex items-center justify-between gap-3">
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/")}>
